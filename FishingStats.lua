@@ -722,27 +722,41 @@ end)
 lureButton:HookScript("OnLeave", GameTooltip_Hide)
 
 
--- Records one caught item (fish, ore, junk, misc...) from a fishing catch.
--- `link` is a full item hyperlink so GetItemInfo works even before the item is
--- otherwise cached.
-local function RecordFishCatch(regionName, id, link, quantity)
-  local itemName
-  if Addon.IsTrackedFish(id) then
-    itemName = GetItemInfo(link)
-  else
-    local quality = select(3, GetItemInfo(link))
-    itemName = (quality == 0) and "垃圾" or "杂项"
+-- Bind types that can still be traded / sold on the auction house.
+local TRADEABLE_BIND_TYPES = {
+  [0] = true, -- Enum.ItemBind.None
+  [2] = true, -- Enum.ItemBind.OnEquip
+  [3] = true, -- Enum.ItemBind.OnUse
+}
+
+-- Records one caught item from a fishing catch:
+--   * junk (grey quality)        -> counted as "垃圾" (1 per catch)
+--   * tradeable, non-junk item   -> counted by its own name (loot quantity)
+--   * anything else (soulbound / quest / warbound) -> not recorded
+-- `link` is a full item hyperlink. If the item info isn't cached yet, the
+-- catch is recorded once the client has loaded it.
+local function RecordFishCatch(regionName, id, link, quantity, isRetry)
+  local name, _, quality, _, _, _, _, _, _, _, _, _, _, bindType = GetItemInfo(link)
+  if not name then
+    if not isRetry and Item and Item.CreateFromItemLink then
+      Item:CreateFromItemLink(link):ContinueOnItemLoad(function()
+        RecordFishCatch(regionName, id, link, quantity, true)
+      end)
+    end
+    return
   end
-  if not itemName then
+
+  local itemName, count
+  if quality == 0 then
+    itemName, count = "垃圾", 1
+  elseif TRADEABLE_BIND_TYPES[bindType] then
+    itemName, count = name, quantity
+  else
+    DebugPrint("Skipped non-tradeable catch:", link, "bindType=" .. tostring(bindType))
     return
   end
 
   local fishCounts = FishingStatsDB.fishCounts
-  -- Misc and junk count as 1; everything else uses the loot quantity
-  local count = quantity
-  if (itemName == "杂项" or itemName == "垃圾") then
-    count = 1
-  end
   fishCounts[itemName] = (fishCounts[itemName] or 0) + count
   local price = GetCachedItemPrice(id)
   local totalPrice = price * quantity

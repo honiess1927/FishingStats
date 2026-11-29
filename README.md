@@ -4,7 +4,7 @@ A lightweight World of Warcraft addon that tracks the fish (and other fishing lo
 
 ## ✨ Features
 
-- 🐟 Tracks how many of each fish/item you've caught while fishing (currently covers The War Within fish, ore, and skinning loot — see `FishSet.lua`)
+- 🐟 Tracks how many of each fish/item you've caught while fishing — every tradeable item from any expansion is recorded by name, junk is grouped as one entry, and soulbound/quest items are ignored
 - 💰 Estimates item value using **Auctionator** and/or **TSM (TradeSkillMaster)** as price sources, with a configurable primary source and fallback secondary source
 - 🔄 Automatically clears the cached price table and reloads prices whenever the Auction House closes, so values stay current
 - 🌍 Regional overview and per-region breakdown of catches, total earnings, and estimated hourly earnings

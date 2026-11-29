@@ -1,8 +1,6 @@
 local name, Addon = ...
 
 -- Global Variables --
-Addon.FISH_SET = {}
-local FISH_SET = Addon.FISH_SET
 local HOURLY_CATCH_TARGET = 300
 
 local function NormalizeRegionName(regionName)
@@ -120,51 +118,6 @@ f:SetScript("OnEvent", function(_, event, addonName)
     end
   end
 end)
-
--- Func --
-
-local Set = {}
-
-function Set.add(set, v) set[v] = true  end
-function Set.addList(set, list)
-    for _, v in ipairs(list or {}) do set[v] = true end
-end
-function Set.addRange(set, startId, endId)
-  for itemID = startId, endId do
-    set[itemID] = true
-  end
-end
-
--- 11.0
--- Fish --
-Set.addRange(FISH_SET, 220134, 220151)
-Set.addList(FISH_SET, {222533, 225770, 225771, 217707, 220152, 226392})
--- Ore --
-Set.addRange(FISH_SET, 210930, 210935)
--- Skin --
-Set.addRange(FISH_SET, 212664, 212669)
--- 离骨碎片，蠕动样本
-Set.addList(FISH_SET, {218337, 213611})
-
--- 12.0
-Set.addRange(FISH_SET, 238365, 238384)
--- Ore
-Set.addRange(FISH_SET, 237359, 237364)
-
--- 12.1 (The Coiled Isle) - the 14 fish from the "Angler of The Coiled Isle" achievement
--- Spotted Killifish, Toxic Tlhapi, Ula'tek Snakehead, Sulfurous Sludgefish,
--- Coiled Stargorger, Dirty Darter, Blightswarmer, Polluted Puffer,
--- + venom-fishing proc catches: Pristine Polygon, Beached Asteroid, Bulbous Benthos
-Set.addRange(FISH_SET, 274587, 274597)
--- Oozing Goby, Giggling Skull, Grotesque Sturgeon, Many-Eyed Flounder,
--- Twin-Headed Snipefish, Loathsome Anglerfish
-Set.addList(FISH_SET, {279091, 279093, 279094, 279100, 279105, 279106})
-
-print("Fish set loaded")
-
-function Addon.IsTrackedFish(itemID)
-  return FISH_SET[itemID] == true
-end
 
 function Addon.GetCurrentFishingRegion()
   local regionName = nil
@@ -352,11 +305,15 @@ function Addon.PreloadFishPrices()
     return
   end
 
-  for itemID in pairs(FISH_SET) do
-    if not priceCache[itemID] then
-      local price = Addon.GetItemPrice(itemID)
-      if price and price > 0 then
-        priceCache[itemID] = price
+  -- Preload prices for every item that has actually been caught.
+  for _, regionStats in pairs(FishingStatsDB.regionStats or {}) do
+    for itemName, itemStats in pairs(regionStats.fishCounts or {}) do
+      local itemID = itemStats.itemID
+      if itemID and not IsZeroHourlyItem(itemName) and not priceCache[itemID] then
+        local price = Addon.GetItemPrice(itemID)
+        if price and price > 0 then
+          priceCache[itemID] = price
+        end
       end
     end
   end
