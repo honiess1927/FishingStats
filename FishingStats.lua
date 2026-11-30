@@ -232,10 +232,6 @@ FormatGoldOnlyCoins = function(value)
   return GetCoinTextureString(gold * 10000)
 end
 
-local function GetCachedItemPrice(itemID)
-  return Addon.GetCachedItemPrice(itemID)
-end
-
 local regionFrame = CreateFrame("Frame", "FishingStatsRegionFrame", UIParent, "BackdropTemplate")
 regionFrame:SetSize(500, 420)
 regionFrame:SetPoint("CENTER", UIParent, "CENTER", 240, 0)
@@ -747,7 +743,7 @@ local function RecordFishCatch(regionName, id, link, quantity, isRetry)
 
   local fishCounts = FishingStatsDB.fishCounts
   fishCounts[itemName] = (fishCounts[itemName] or 0) + count
-  local price = GetCachedItemPrice(id)
+  local price = Addon.GetCachedItemPrice(id)
   local totalPrice = price * quantity
   print("Caught: " .. itemName .. "; Total: " .. fishCounts[itemName] .. " Value: " .. GetCoinTextureString(totalPrice))
   FishingStatsDB.earn = FishingStatsDB.earn + totalPrice
