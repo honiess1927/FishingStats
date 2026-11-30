@@ -423,13 +423,14 @@ regionFrame.clearRegionButton:SetText("Clear Region")
 
 regionFrame.detailStats = {}
 local detailStatConfig = {
-  { key = "count",  text = "Catches" },
-  { key = "types",  text = "Item Types" },
-  { key = "total",  text = "Total Earn" },
-  { key = "hourly", text = "Hourly Earn" },
+  { key = "count",  text = "Catches",      x = 4   },
+  { key = "types",  text = "Item Types",   x = 76  },
+  { key = "rate",   text = "Items / Hour", x = 156 },
+  { key = "total",  text = "Total Earn",   x = 254 },
+  { key = "hourly", text = "Hourly Earn",  x = 362 },
 }
-for i, stat in ipairs(detailStatConfig) do
-  local x = 4 + (i - 1) * 117
+for _, stat in ipairs(detailStatConfig) do
+  local x = stat.x
   local lbl = regionFrame.detailsContent:CreateFontString(nil, "ARTWORK", "GameFontHighlightSmall")
   lbl:SetPoint("TOPLEFT", regionFrame.detailsContent, "TOPLEFT", x, -38)
   lbl:SetTextColor(unpack(LABEL_COLOR))
@@ -571,11 +572,22 @@ local function RefreshRegionOverview()
   end)
 end
 
-local function SetDetailStats(count, types, total, hourly)
+local function SetDetailStats(count, types, rate, total, hourly)
   regionFrame.detailStats.count:SetText(count)
   regionFrame.detailStats.types:SetText(types)
+  regionFrame.detailStats.rate:SetText(rate)
   regionFrame.detailStats.total:SetText(total)
   regionFrame.detailStats.hourly:SetText(hourly)
+end
+
+-- Measured rate shows as a plain number; the fallback estimate is marked
+-- "est." until the region has enough timed fishing (see FishSet.lua).
+local function FormatCatchRate(metrics)
+  local rate = math.floor((metrics.hourlyCatchRate or 0) + 0.5)
+  if metrics.catchRateMeasured then
+    return tostring(rate)
+  end
+  return string.format("%d |cff999999est.|r", rate)
 end
 
 RefreshRegionDetails = function()
@@ -584,12 +596,13 @@ RefreshRegionDetails = function()
   local items = (metrics and metrics.totalCount > 0 and metrics.items) or {}
 
   if #items == 0 then
-    SetDetailStats("-", "-", "-", "-")
+    SetDetailStats("-", "-", "-", "-", "-")
     regionFrame.clearRegionButton:Disable()
   else
     SetDetailStats(
       tostring(metrics.totalCount),
       tostring(#items),
+      FormatCatchRate(metrics),
       FormatCoins(metrics.totalEarn),
       FormatCoins(metrics.estimatedHourlyEarn)
     )
@@ -720,15 +733,16 @@ local TRADEABLE_BIND_TYPES = {
 --   * anything else (soulbound / quest / warbound) -> not recorded
 -- `link` is a full item hyperlink. If the item info isn't cached yet, the
 -- catch is recorded once the client has loaded it.
+-- Returns the count recorded right now (0 if skipped or deferred).
 local function RecordFishCatch(regionName, id, link, quantity, isRetry)
-  local name, _, quality, _, _, _, _, _, _, _, _, _, _, bindType = GetItemInfo(link)
+  local name, _, quality, _, _, _, _, _, _, _, _, _, _, bindType, expansionID = GetItemInfo(link)
   if not name then
     if not isRetry and Item and Item.CreateFromItemLink then
       Item:CreateFromItemLink(link):ContinueOnItemLoad(function()
         RecordFishCatch(regionName, id, link, quantity, true)
       end)
     end
-    return
+    return 0
   end
 
   local itemName, count
@@ -738,7 +752,7 @@ local function RecordFishCatch(regionName, id, link, quantity, isRetry)
     itemName, count = name, quantity
   else
     DebugPrint("Skipped non-tradeable catch:", link, "bindType=" .. tostring(bindType))
-    return
+    return 0
   end
 
   local fishCounts = FishingStatsDB.fishCounts
@@ -747,12 +761,14 @@ local function RecordFishCatch(regionName, id, link, quantity, isRetry)
   local totalPrice = price * quantity
   print("Caught: " .. itemName .. "; Total: " .. fishCounts[itemName] .. " Value: " .. GetCoinTextureString(totalPrice))
   FishingStatsDB.earn = FishingStatsDB.earn + totalPrice
-  Addon.RecordRegionCatch(regionName, id, itemName, count, totalPrice)
+  Addon.RecordRegionCatch(regionName, id, itemName, count, totalPrice, expansionID)
   Addon.RecordDailyEarn(count, totalPrice)
   if regionFrame:IsShown() then
     RefreshRegionWindow()
   end
   RefreshPanel()
+
+  return count
 end
 
 -- ------------- Event handling -------------
@@ -760,13 +776,48 @@ frame:RegisterEvent("ADDON_LOADED")
 -- Loot addons like SpeedyAutoLoot register for both LOOT_READY and LOOT_OPENED and
 -- handle whichever fires (see its OnInit) because the client doesn't reliably fire
 -- LOOT_OPENED for a quick single-item catch - LOOT_READY is the one that always
--- fires. We do the same, with lootSessionHandled/LOOT_CLOSED guarding against
--- double-processing the same loot session if both events do fire.
+-- fires. We listen to both (plus LOOT_SLOT_CHANGED) and track each loot slot
+-- separately: a slot whose item link isn't available yet (common on the first
+-- catch of an uncached item) is picked up on a later event or a short retry
+-- instead of being dropped. Each slot is recorded at most once per session.
 frame:RegisterEvent("LOOT_READY")
 frame:RegisterEvent("LOOT_OPENED")
+frame:RegisterEvent("LOOT_SLOT_CHANGED")
 frame:RegisterEvent("LOOT_CLOSED")
 
-local lootSessionHandled = false
+local LOOT_RETRY_DELAY = 0.05
+local LOOT_MAX_RETRIES = 10
+
+-- Current loot session: { fishing, regionName, recorded = {slot=true}, count, retries }
+local lootSession = nil
+
+local function ProcessLootSlots()
+  local session = lootSession
+  if not session or not session.fishing then return end
+
+  local pending = false
+  for i = 1, GetNumLootItems() do
+    if not session.recorded[i] then
+      local link = GetLootSlotLink(i)
+      local id = link and tonumber(link:match("item:(%d+):"))
+      if id then
+        local _, _, quantity = GetLootSlotInfo(i)
+        session.recorded[i] = true
+        session.count = session.count + RecordFishCatch(session.regionName, id, link, quantity)
+      elseif LootSlotHasItem(i) then
+        DebugPrint("Loot slot", i, "not ready yet, will retry")
+        pending = true
+      end
+    end
+  end
+
+  if pending and session.retries < LOOT_MAX_RETRIES then
+    session.retries = session.retries + 1
+    C_Timer.After(LOOT_RETRY_DELAY, function()
+      if lootSession == session then ProcessLootSlots() end
+    end)
+  end
+end
 
 local BuildSettingsPanel -- defined below (WoW Settings panel section)
 
@@ -779,38 +830,36 @@ frame:SetScript("OnEvent", function(self, event, ...)
     end
 
   elseif event == "LOOT_CLOSED" then
-    lootSessionHandled = false
-
-  elseif event == "LOOT_READY" or event == "LOOT_OPENED" then
-    if lootSessionHandled then
-      return
-    end
-
-    local numItems = GetNumLootItems()
-    if numItems == 0 then
-      -- Loot data isn't ready yet on this particular event; wait for the next one.
-      return
-    end
-
-    local fishingLoot = IsFishingLoot and IsFishingLoot()
-    DebugPrint(event, "IsFishingLoot=" .. tostring(fishingLoot), "numItems=" .. tostring(numItems))
-    lootSessionHandled = true
-
-    if not fishingLoot then
-      return
-    end
-
-    local regionName = Addon.GetCurrentFishingRegion()
-    for i = 1, numItems do
-      local link = GetLootSlotLink(i)
-      local _, _, quantity = GetLootSlotInfo(i)
-      if link then
-        local id = tonumber(link:match("item:(%d+):"))
-        if id then
-          RecordFishCatch(regionName, id, link, quantity)
-        end
+    local session = lootSession
+    lootSession = nil
+    if session and session.fishing then
+      -- One loot session = one cast: feed the fishing-speed measurement.
+      Addon.RecordCastTiming(session.regionName, session.count)
+      if regionFrame:IsShown() then
+        RefreshRegionWindow()
       end
     end
+
+  elseif event == "LOOT_READY" or event == "LOOT_OPENED" or event == "LOOT_SLOT_CHANGED" then
+    if not lootSession then
+      local numItems = GetNumLootItems()
+      if numItems == 0 then
+        -- Loot data isn't ready yet on this particular event; wait for the next one.
+        return
+      end
+
+      local fishingLoot = IsFishingLoot and IsFishingLoot() or false
+      DebugPrint(event, "IsFishingLoot=" .. tostring(fishingLoot), "numItems=" .. tostring(numItems))
+      lootSession = {
+        fishing = fishingLoot,
+        regionName = fishingLoot and Addon.GetCurrentFishingRegion() or nil,
+        recorded = {},
+        count = 0,
+        retries = 0,
+      }
+    end
+
+    ProcessLootSlots()
   end
 end)
 

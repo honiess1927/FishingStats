@@ -1,7 +1,66 @@
 local name, Addon = ...
 
 -- Global Variables --
-local HOURLY_CATCH_TARGET = 300
+-- Casts per hour used to estimate hourly earnings. Midnight zones have
+-- faster fishing, so they use a higher rate.
+local HOURLY_CATCH_MIDNIGHT = 500
+local HOURLY_CATCH_DEFAULT = 300
+
+local EXPANSION_MIDNIGHT = LE_EXPANSION_MIDNIGHT or 11
+
+local GetItemInfo = (C_Item and C_Item.GetItemInfo) or GetItemInfo
+
+-- Expansion an item belongs to (GetItemInfo's 15th return). Saved on the item
+-- stats so it only has to be looked up once; if the item isn't cached yet,
+-- ask the client to load it and try again on a later refresh.
+local function GetItemExpansion(itemStats)
+  if itemStats.expansionID == nil and itemStats.itemID then
+    local expansionID = select(15, GetItemInfo(itemStats.itemID))
+    if expansionID then
+      itemStats.expansionID = expansionID
+    elseif C_Item and C_Item.RequestLoadItemDataByID then
+      C_Item.RequestLoadItemDataByID(itemStats.itemID)
+    end
+  end
+  return itemStats.expansionID
+end
+
+-- A region counts as a Midnight zone when most of what was caught there
+-- (weighted by count, junk included) are Midnight items. This needs no list
+-- of zone names and works with any client language.
+local function IsMidnightRegion(regionStats)
+  local midnightCount, knownCount = 0, 0
+  for _, itemStats in pairs(regionStats.fishCounts or {}) do
+    local expansionID = GetItemExpansion(itemStats)
+    if expansionID then
+      local count = itemStats.count or 0
+      knownCount = knownCount + count
+      if expansionID == EXPANSION_MIDNIGHT then
+        midnightCount = midnightCount + count
+      end
+    end
+  end
+  return knownCount > 0 and midnightCount * 2 > knownCount
+end
+
+-- Measured fishing speed. A cast that lands within CAST_GAP_MAX seconds of
+-- the previous one counts as continuous fishing: the gap is added to the
+-- region's timed seconds and the cast's item count to its timed count.
+-- Longer gaps (re-applying a lure, moving, AFK) are ignored.
+-- The rate is in items per hour (not casts), so multi-fish casts are covered.
+local CAST_GAP_MAX = 23           -- 20s max channel + cast/loot overhead
+local MIN_TIMED_SECONDS = 300     -- need 5 min of data before trusting it
+
+local lastCastTime, lastCastRegion -- in-memory only; GetTime() resets per session
+
+local function GetHourlyCatchTarget(regionStats)
+  local seconds = regionStats.timedSeconds or 0
+  if seconds >= MIN_TIMED_SECONDS then
+    return (regionStats.timedCount or 0) / seconds * 3600, true
+  end
+  -- Not enough measured data yet: fall back to a per-expansion estimate.
+  return IsMidnightRegion(regionStats) and HOURLY_CATCH_MIDNIGHT or HOURLY_CATCH_DEFAULT, false
+end
 
 local function NormalizeRegionName(regionName)
   if type(regionName) ~= "string" then
@@ -159,7 +218,7 @@ function Addon.EnsureRegionStats(regionName)
   return regionStats, resolvedRegionName
 end
 
-function Addon.RecordRegionCatch(regionName, itemID, itemName, count, totalEarn)
+function Addon.RecordRegionCatch(regionName, itemID, itemName, count, totalEarn, expansionID)
   if not itemName then
     return
   end
@@ -181,11 +240,30 @@ function Addon.RecordRegionCatch(regionName, itemID, itemName, count, totalEarn)
   if itemID and not itemStats.itemID then
     itemStats.itemID = itemID
   end
+  if expansionID and itemStats.expansionID == nil then
+    itemStats.expansionID = expansionID
+  end
 
   itemStats.count = (itemStats.count or 0) + safeCount
   itemStats.totalEarn = (itemStats.totalEarn or 0) + safeEarn
   regionStats.totalCount = (regionStats.totalCount or 0) + safeCount
   regionStats.totalEarn = (regionStats.totalEarn or 0) + safeEarn
+end
+
+-- Called once per fishing loot session with the number of items recorded.
+function Addon.RecordCastTiming(regionName, itemCount)
+  local regionStats, resolvedRegionName = Addon.EnsureRegionStats(regionName)
+  local now = GetTime()
+
+  if lastCastTime and lastCastRegion == resolvedRegionName then
+    local gap = now - lastCastTime
+    if gap > 0 and gap <= CAST_GAP_MAX then
+      regionStats.timedSeconds = (regionStats.timedSeconds or 0) + gap
+      regionStats.timedCount = (regionStats.timedCount or 0) + (itemCount or 0)
+    end
+  end
+
+  lastCastTime, lastCastRegion = now, resolvedRegionName
 end
 
 function Addon.RecordDailyEarn(count, earn)
@@ -240,6 +318,7 @@ function Addon.GetRegionMetrics(regionName)
   local totalEarn = regionStats.totalEarn or 0
   local estimatedHourlyEarn = 0
   local items = {}
+  local hourlyCatchTarget, catchRateMeasured = GetHourlyCatchTarget(regionStats)
 
   for itemName, itemStats in pairs(regionStats.fishCounts or {}) do
     local itemCount = itemStats.count or 0
@@ -252,7 +331,7 @@ function Addon.GetRegionMetrics(regionName)
       itemCatchPercent = itemCount / totalCount * 100
       if not IsZeroHourlyItem(itemName) then
         itemHourlyValue = GetCurrentItemPrice(itemStats.itemID) * itemCount
-        itemHourlyEarn = itemHourlyValue / totalCount * HOURLY_CATCH_TARGET
+        itemHourlyEarn = itemHourlyValue / totalCount * hourlyCatchTarget
       end
     end
 
@@ -275,6 +354,9 @@ function Addon.GetRegionMetrics(regionName)
     totalCount = totalCount,
     totalEarn = totalEarn,
     estimatedHourlyEarn = estimatedHourlyEarn,
+    hourlyCatchRate = hourlyCatchTarget,     -- items per hour used above
+    catchRateMeasured = catchRateMeasured,   -- true = measured, false = estimate
+    timedSeconds = regionStats.timedSeconds or 0,
     items = items,
   }
 end
