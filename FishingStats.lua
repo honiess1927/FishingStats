@@ -221,11 +221,6 @@ btn:SetScript("OnClick", function(_, mouseButton)
   end
 end)
 
-
--- Create the secure use button once
-local useBtn = CreateFrame("Button", "FishingStatsUseButton", UIParent, "SecureActionButtonTemplate")
-useBtn:SetAttribute("type", "item")
-
 FormatCoins = function(value)
   local amount = math.floor((value or 0) + 0.5)
   return GetCoinTextureString(amount)
@@ -238,13 +233,7 @@ FormatGoldOnlyCoins = function(value)
 end
 
 local function GetCachedItemPrice(itemID)
-  if not itemID then return 0 end
-  if priceCache[itemID] then return priceCache[itemID] end
-  local price = Addon.GetItemPrice(itemID)
-  if price and price > 0 then
-    priceCache[itemID] = price
-  end
-  return price or 0
+  return Addon.GetCachedItemPrice(itemID)
 end
 
 local regionFrame = CreateFrame("Frame", "FishingStatsRegionFrame", UIParent, "BackdropTemplate")
@@ -768,13 +757,6 @@ local function RecordFishCatch(regionName, id, link, quantity, isRetry)
     RefreshRegionWindow()
   end
   RefreshPanel()
-
-  if id == 220152 then
-    useBtn:SetAttribute("item", itemName)
-    -- Simulate one click to trigger the secure action
-    useBtn:Click()
-    print("Auto-used:", itemName)
-  end
 end
 
 -- ------------- Event handling -------------
@@ -789,6 +771,8 @@ frame:RegisterEvent("LOOT_OPENED")
 frame:RegisterEvent("LOOT_CLOSED")
 
 local lootSessionHandled = false
+
+local BuildSettingsPanel -- defined below (WoW Settings panel section)
 
 frame:SetScript("OnEvent", function(self, event, ...)
   if event == "ADDON_LOADED" then

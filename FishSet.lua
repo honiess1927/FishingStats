@@ -50,6 +50,9 @@ function Addon.GetItemPrice(itemID)
   return price or 0
 end
 
+-- Item price cache; points at FishingStatsDB.prices once InitDB() has run.
+local priceCache
+
 local function GetCurrentItemPrice(itemID)
   if not itemID then return 0 end
   if priceCache[itemID] then return priceCache[itemID] end
@@ -59,6 +62,7 @@ local function GetCurrentItemPrice(itemID)
   end
   return price or 0
 end
+Addon.GetCachedItemPrice = GetCurrentItemPrice
 
 local function SortRegionItems(items)
   table.sort(items, function(a, b)
@@ -89,7 +93,7 @@ local function SortRegions(regions)
 end
 
 -- Init --
-function InitDB()
+local function InitDB()
   FishingStatsDB = FishingStatsDB or {}
   FishingStatsDB.fishCounts = FishingStatsDB.fishCounts or {}
   FishingStatsDB.prices = FishingStatsDB.prices or {}
